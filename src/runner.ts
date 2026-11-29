@@ -232,6 +232,9 @@ export async function executeFaultLocalization(
       finalStmtProbes = inst.stmtProbes;
       break;
     }
+    if (includeStmts) {
+      onProgress(`Statement instrumentation GCC warning:\n${res.stderr.trim()}`);
+    }
     lastGccErr = res.stderr;
   }
 

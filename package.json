@@ -1,8 +1,8 @@
 {
   "name": "mcdc-sbfl-localizer",
   "displayName": "MC/DC-SBFL Fault Localizer",
-  "description": "Sub-expression level Spectrum-Based Fault Localization using MC/DC condition probes (Tarantula, Ochiai, DStar).",
-  "version": "1.0.0",
+  "description": "Sub-expression and statement-level Spectrum-Based Fault Localization using MC/DC condition and statement probes (Tarantula, Ochiai, DStar).",
+  "version": "1.1.0",
   "publisher": "prashasti1005",
   "license": "MIT",
   "repository": {
@@ -52,7 +52,7 @@
       },
       {
         "command": "mcdcSbfl.jumpToSuspect",
-        "title": "Jump to Suspect Sub-Condition"
+        "title": "Jump to Suspect Probe"
       }
     ],
     "viewsContainers": {
@@ -113,8 +113,8 @@
         },
         "mcdcSbfl.topKDisplay": {
           "type": "number",
-          "default": 50,
-          "description": "Maximum number of ranked suspect probes shown in the sidebar."
+          "default": 100,
+          "description": "Maximum number of ranked suspect probes (sub-conditions and statements) shown in the sidebar."
         }
       }
     }

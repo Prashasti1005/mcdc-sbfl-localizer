@@ -147,6 +147,21 @@ function extractAtomicConditions(masked: string, start: number, end: number): Sp
   return s < e ? [{ start: s, end: e }] : [];
 }
 
+/**
+ * Checks whether a masked expression contains a top-level comma (not inside parentheses/brackets),
+ * used to avoid breaking multi-variable C declarations like `int a = 1, b = 2;`.
+ */
+function hasTopLevelComma(maskedExpr: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < maskedExpr.length; i++) {
+    const ch = maskedExpr[i];
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+    else if (ch === ',' && depth === 0) return true;
+  }
+  return false;
+}
+
 interface TextEdit {
   start: number;
   end: number;
@@ -161,8 +176,9 @@ static int __mcdc_probe(int cid, int val) {
     fprintf(stderr, "MCDC_EVAL:%d:%d\\n", cid, b);
     return b;
 }
-static void _stmt_track(int sid) {
+static int _stmt_track(int sid) {
     fprintf(stderr, "STMT_EVAL:%d\\n", sid);
+    return 0;
 }
 /* ======================================== */
 `;
@@ -278,30 +294,76 @@ export function instrumentCSource(
     }
   }
 
-  // 2. Instrument standalone executable statements inside function bodies
+  // 2. Instrument ALL standalone executable statements inside function bodies (C89-safe)
   if (includeStmts) {
     const lines = rawCode.split('\n');
     const maskedLines = masked.split('\n');
     let braceDepth = 0;
+    let typeOrInitDepth = 0;
+    let pendingTypeOrInit = false;
+    let inMultiLineDirective = false;
 
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const mLine = maskedLines[lineIdx];
+      const rawLine = lines[lineIdx];
       const lineStartOffset = lineIndex.lineStarts[lineIdx];
 
+      const trimmed = mLine.trim();
       const openBraces = (mLine.match(/\{/g) || []).length;
       const closeBraces = (mLine.match(/\}/g) || []).length;
-      const trimmed = mLine.trim();
 
-      const isInsideFunc = braceDepth >= 1;
-      braceDepth += openBraces - closeBraces;
-
-      if (!isInsideFunc || !trimmed || !trimmed.endsWith(';')) continue;
-      if (trimmed.startsWith('#')) continue;
-      if (/^(if|else|while|for|switch|case|default|typedef|struct|enum|extern|static\s+const)\b/.test(trimmed)) {
+      if (trimmed.startsWith('#') || inMultiLineDirective) {
+        inMultiLineDirective = rawLine.trimEnd().endsWith('\\');
         continue;
       }
-      if (/^(int|char|float|double|long|short|unsigned|signed|void|const|struct)\b/.test(trimmed) && !trimmed.includes('=')) {
+
+      // Detect `typedef struct {`, `struct Foo {`, `union U {`, `enum E {`, or `= {` initializers
+      if (/\b(typedef|struct|union|enum)\b/.test(trimmed) || /=\s*\{/.test(trimmed)) {
+        pendingTypeOrInit = true;
+      }
+
+      const isInsideFunc = braceDepth >= 1 && typeOrInitDepth === 0;
+
+      if (openBraces > 0) {
+        if (pendingTypeOrInit || typeOrInitDepth > 0) {
+          typeOrInitDepth += openBraces;
+          pendingTypeOrInit = false;
+        }
+        braceDepth += openBraces;
+      }
+      if (closeBraces > 0) {
+        if (typeOrInitDepth > 0) {
+          typeOrInitDepth = Math.max(0, typeOrInitDepth - closeBraces);
+        }
+        braceDepth = Math.max(0, braceDepth - closeBraces);
+      }
+      if (trimmed.endsWith(';')) {
+        pendingTypeOrInit = false;
+      }
+
+      // Skip closing braces (`} Packet;`), empty lines, and non-semicolon lines
+      if (!isInsideFunc || !trimmed || trimmed.startsWith('}') || !trimmed.endsWith(';')) {
         continue;
+      }
+      if (/^(if|else|while|for|switch|case|default|typedef|struct|union|enum|extern|goto|break|continue)\b/.test(trimmed)) {
+        continue;
+      }
+
+      // Skip continuation lines of multi-line expressions/calls (e.g., `maintenance_mode);`)
+      let prevIdx = lineIdx - 1;
+      while (prevIdx >= 0 && maskedLines[prevIdx].trim() === '') {
+        prevIdx--;
+      }
+      if (prevIdx >= 0) {
+        const prevTrimmed = maskedLines[prevIdx].trim();
+        if (
+          prevTrimmed &&
+          !/[;{}]$/.test(prevTrimmed) &&
+          !prevTrimmed.startsWith('#') &&
+          !prevTrimmed.endsWith(':')
+        ) {
+          continue;
+        }
       }
 
       const firstNonSpace = mLine.search(/\S/);
@@ -314,24 +376,69 @@ export function instrumentCSource(
       );
       if (overlaps) continue;
 
+      const isDeclWithInit =
+        /^(const\s+|static\s+|register\s+|volatile\s+|unsigned\s+|signed\s+|long\s+|short\s+)*(int|char|float|double|long|short|void|struct\s+\w+|union\s+\w+|enum\s+\w+|\w+_t)\b/.test(
+          trimmed
+        );
+
+      // Skip uninitialized declarations like `int a, b;` (no executable code)
+      if (isDeclWithInit && !trimmed.includes('=')) {
+        continue;
+      }
+
       const sid = stmtProbes.length;
       const stmtText = rawCode.slice(absStart, absEnd).trim();
-      stmtProbes.push({
-        id: sid,
-        kind: 'STATEMENT',
-        filePath,
-        startLine: lineIdx,
-        startCol: firstNonSpace,
-        endLine: lineIdx,
-        endCol: mLine.trimEnd().length,
-        snippet: stmtText,
-      });
 
-      edits.push({
-        start: absStart,
-        end: absEnd,
-        replacement: `_stmt_track(${sid}); ${rawCode.slice(absStart, absEnd)}`,
-      });
+      if (isDeclWithInit && trimmed.includes('=')) {
+        // Ensure the declaration ends on this same line (balanced parentheses)
+        const openParens = (mLine.match(/\(/g) || []).length;
+        const closeParens = (mLine.match(/\)/g) || []).length;
+        if (openParens !== closeParens) continue;
+
+        // C89-safe: inject comma operator on the RHS of `type var = expr;`
+        const eqRelIdx = mLine.indexOf('=', firstNonSpace);
+        if (eqRelIdx === -1) continue;
+        const rhsStart = lineStartOffset + eqRelIdx + 1;
+        const rhsText = rawCode.slice(rhsStart, absEnd - 1).trim();
+        const maskedRhs = masked.slice(rhsStart, absEnd - 1).trim();
+
+        // Skip brace initializers (`int arr[] = {1, 2};`) and multi-variable declarations (`int a = 1, b = 2;`)
+        if (rhsText.startsWith('{') || hasTopLevelComma(maskedRhs)) continue;
+
+        stmtProbes.push({
+          id: sid,
+          kind: 'STATEMENT',
+          filePath,
+          startLine: lineIdx,
+          startCol: firstNonSpace,
+          endLine: lineIdx,
+          endCol: mLine.trimEnd().length,
+          snippet: stmtText,
+        });
+
+        edits.push({
+          start: rhsStart,
+          end: absEnd - 1,
+          replacement: ` (_stmt_track(${sid}), (${rhsText}))`,
+        });
+      } else {
+        stmtProbes.push({
+          id: sid,
+          kind: 'STATEMENT',
+          filePath,
+          startLine: lineIdx,
+          startCol: firstNonSpace,
+          endLine: lineIdx,
+          endCol: mLine.trimEnd().length,
+          snippet: stmtText,
+        });
+
+        edits.push({
+          start: absStart,
+          end: absEnd,
+          replacement: `_stmt_track(${sid}); ${rawCode.slice(absStart, absEnd)}`,
+        });
+      }
     }
   }
 
@@ -349,4 +456,4 @@ export function instrumentCSource(
     condProbes,
     stmtProbes,
   };
-}
+} 

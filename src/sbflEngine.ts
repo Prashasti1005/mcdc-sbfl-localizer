@@ -41,10 +41,10 @@ export function rankSuspiciousness(
   const condCount = condProbes.length;
   const stmtCount = stmtProbes.length;
 
-  const condEf = new Float64Array(condCount + 1);
-  const condEp = new Float64Array(condCount + 1);
-  const stmtEf = new Float64Array(stmtCount + 1);
-  const stmtEp = new Float64Array(stmtCount + 1);
+  const condEf = new Float64Array(condCount);
+  const condEp = new Float64Array(condCount);
+  const stmtEf = new Float64Array(stmtCount);
+  const stmtEp = new Float64Array(stmtCount);
 
   // Track decision-group execution per test to compute decision-level Basic SBFL baseline
   const groupToCondIds = new Map<number, number[]>();
@@ -60,8 +60,8 @@ export function rankSuspiciousness(
   const groupEp = new Map<number, number>();
 
   for (const t of traces) {
-    const uniqueConds = new Set(t.evalCondIds.filter((id) => id >= 1 && id <= condCount));
-    const uniqueStmts = new Set(t.evalStmtIds.filter((id) => id >= 1 && id <= stmtCount));
+    const uniqueConds = new Set(t.evalCondIds.filter((id) => id >= 0 && id < condCount));
+    const uniqueStmts = new Set(t.evalStmtIds.filter((id) => id >= 0 && id < stmtCount));
     const hitGroups = new Set<number>();
 
     for (const cid of uniqueConds) {
@@ -70,7 +70,7 @@ export function rankSuspiciousness(
       } else {
         condEf[cid]++;
       }
-      const gid = condProbes[cid - 1]?.decisionGroupId;
+      const gid = condProbes[cid]?.decisionGroupId;
       if (gid !== undefined) {
         hitGroups.add(gid);
       }
@@ -167,47 +167,46 @@ export function rankSuspiciousness(
     return strictlyAbove + (tied + 1) / 2;
   };
 
-  const suspects: RankedSuspect[] = entries
-    .filter((e) => e.ef > 0)
-    .map((e) => {
-      const rankT = computeExpectedRank(e.tarantula, (x) => x.tarantula);
-      const rankO = computeExpectedRank(e.ochiai, (x) => x.ochiai);
-      const rankD = computeExpectedRank(e.dstar, (x) => x.dstar);
+  // Rank ALL executable statements and conditions (including ef === 0 at the bottom)
+  const suspects: RankedSuspect[] = entries.map((e) => {
+    const rankT = computeExpectedRank(e.tarantula, (x) => x.tarantula);
+    const rankO = computeExpectedRank(e.ochiai, (x) => x.ochiai);
+    const rankD = computeExpectedRank(e.dstar, (x) => x.dstar);
 
-      // Decision-level expected rank when all sub-conditions in the branch tie
-      let kAboveBasicT = 0;
-      let kAboveBasicO = 0;
-      let kAboveBasicD = 0;
-      for (const other of entries) {
-        if (other.tarantula > e.basicTarantula + eps) kAboveBasicT++;
-        if (other.ochiai > e.basicOchiai + eps) kAboveBasicO++;
-        if (other.dstar > e.basicDStar + eps) kAboveBasicD++;
-      }
-      const basicRankT = kAboveBasicT + (e.groupSize + 1) / 2;
-      const basicRankO = kAboveBasicO + (e.groupSize + 1) / 2;
-      const basicRankD = kAboveBasicD + (e.groupSize + 1) / 2;
+    // Decision-level expected rank when all sub-conditions in the branch tie
+    let kAboveBasicT = 0;
+    let kAboveBasicO = 0;
+    let kAboveBasicD = 0;
+    for (const other of entries) {
+      if (other.tarantula > e.basicTarantula + eps) kAboveBasicT++;
+      if (other.ochiai > e.basicOchiai + eps) kAboveBasicO++;
+      if (other.dstar > e.basicDStar + eps) kAboveBasicD++;
+    }
+    const basicRankT = kAboveBasicT + (e.groupSize + 1) / 2;
+    const basicRankO = kAboveBasicO + (e.groupSize + 1) / 2;
+    const basicRankD = kAboveBasicD + (e.groupSize + 1) / 2;
 
-      return {
-        probe: e.probe,
-        ef: e.ef,
-        ep: e.ep,
-        tarantula: Number(e.tarantula.toFixed(4)),
-        ochiai: Number(e.ochiai.toFixed(4)),
-        dstar: Number(e.dstar.toFixed(4)),
-        basicTarantula: Number(e.basicTarantula.toFixed(4)),
-        basicOchiai: Number(e.basicOchiai.toFixed(4)),
-        basicDStar: Number(e.basicDStar.toFixed(4)),
-        rankTarantula: Number(rankT.toFixed(2)),
-        rankOchiai: Number(rankO.toFixed(2)),
-        rankDStar: Number(rankD.toFixed(2)),
-        rankGainTarantula: Number((basicRankT - rankT).toFixed(2)),
-        rankGainOchiai: Number((basicRankO - rankO).toFixed(2)),
-        rankGainDStar: Number((basicRankD - rankD).toFixed(2)),
-        examPercentTarantula: Number(((rankT / totalProgramProbes) * 100).toFixed(2)),
-        examPercentOchiai: Number(((rankO / totalProgramProbes) * 100).toFixed(2)),
-        examPercentDStar: Number(((rankD / totalProgramProbes) * 100).toFixed(2)),
-      };
-    });
+    return {
+      probe: e.probe,
+      ef: e.ef,
+      ep: e.ep,
+      tarantula: Number(e.tarantula.toFixed(4)),
+      ochiai: Number(e.ochiai.toFixed(4)),
+      dstar: Number(e.dstar.toFixed(4)),
+      basicTarantula: Number(e.basicTarantula.toFixed(4)),
+      basicOchiai: Number(e.basicOchiai.toFixed(4)),
+      basicDStar: Number(e.basicDStar.toFixed(4)),
+      rankTarantula: Number(rankT.toFixed(2)),
+      rankOchiai: Number(rankO.toFixed(2)),
+      rankDStar: Number(rankD.toFixed(2)),
+      rankGainTarantula: Number((basicRankT - rankT).toFixed(2)),
+      rankGainOchiai: Number((basicRankO - rankO).toFixed(2)),
+      rankGainDStar: Number((basicRankD - rankD).toFixed(2)),
+      examPercentTarantula: Number(((rankT / totalProgramProbes) * 100).toFixed(2)),
+      examPercentOchiai: Number(((rankO / totalProgramProbes) * 100).toFixed(2)),
+      examPercentDStar: Number(((rankD / totalProgramProbes) * 100).toFixed(2)),
+    };
+  });
 
   return {
     timestamp: new Date().toISOString(),
@@ -227,11 +226,23 @@ export function sortSuspectsByFormula(
 ): RankedSuspect[] {
   return [...suspects].sort((a, b) => {
     if (formula === 'Tarantula') {
-      return b.tarantula - a.tarantula || a.rankTarantula - b.rankTarantula;
+      return (
+        b.tarantula - a.tarantula ||
+        a.rankTarantula - b.rankTarantula ||
+        a.probe.startLine - b.probe.startLine
+      );
     }
     if (formula === 'DStar') {
-      return b.dstar - a.dstar || a.rankDStar - b.rankDStar;
+      return (
+        b.dstar - a.dstar ||
+        a.rankDStar - b.rankDStar ||
+        a.probe.startLine - b.probe.startLine
+      );
     }
-    return b.ochiai - a.ochiai || a.rankOchiai - b.rankOchiai;
+    return (
+      b.ochiai - a.ochiai ||
+      a.rankOchiai - b.rankOchiai ||
+      a.probe.startLine - b.probe.startLine
+    );
   });
 }
